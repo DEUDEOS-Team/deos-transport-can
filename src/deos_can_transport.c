@@ -137,6 +137,7 @@ int deos_can_transport_tx(const deos_message_t *msg)
         /* Emergency queue saturated: evict oldest emergency frame so latest SAFE/FAULT wins */
         deos_message_t evicted;
         (void)k_msgq_get(&can_tx_emerg_msgq, &evicted, K_NO_WAIT);
+        deos_fault_raise(DEOS_FAULT_CAN_EMERG_TX_QUEUE_FULL, DEOS_FAULT_SEVERITY_ERROR);
         if (k_msgq_put(&can_tx_emerg_msgq, msg, K_NO_WAIT) == 0) {
             LOG_WRN("CAN Emergency TX queue saturated; evicted oldest emergency frame");
             k_sem_give(&can_tx_sem);
@@ -144,7 +145,6 @@ int deos_can_transport_tx(const deos_message_t *msg)
         }
 
         LOG_ERR("CAN Emergency TX queue failed to enqueue frame!");
-        deos_fault_raise(DEOS_FAULT_CAN_TX_QUEUE_FULL, DEOS_FAULT_SEVERITY_ERROR);
         return -ENOSPC;
     }
 
