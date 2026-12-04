@@ -8,6 +8,7 @@
 
 LOG_MODULE_REGISTER(deos_can_trp, LOG_LEVEL_DBG);
 
+#define DEOS_CAN_TX_EMERGENCY_QUEUE_SIZE 8
 #define DEOS_CAN_TX_QUEUE_SIZE 16
 #define DEOS_CAN_RX_QUEUE_SIZE 16
 #define DEOS_CAN_THREAD_STACK_SIZE 2048
@@ -18,8 +19,13 @@ static const struct device *m_can_dev = NULL;
 static bool m_is_initialized = false;
 static bool m_is_started = false;
 
-/* Queues */
+/*
+ * Dual TX queues: DEOS_PRIO_EMERGENCY frames bypass normal FIFO congestion
+ * via a dedicated emergency queue drained strictly first by can_tx_thread_func.
+ */
+K_MSGQ_DEFINE(can_tx_emerg_msgq, sizeof(deos_message_t), DEOS_CAN_TX_EMERGENCY_QUEUE_SIZE, 4);
 K_MSGQ_DEFINE(can_tx_msgq, sizeof(deos_message_t), DEOS_CAN_TX_QUEUE_SIZE, 4);
+K_SEM_DEFINE(can_tx_sem, 0, DEOS_CAN_TX_EMERGENCY_QUEUE_SIZE + DEOS_CAN_TX_QUEUE_SIZE);
 K_MSGQ_DEFINE(can_rx_msgq, sizeof(struct can_frame), DEOS_CAN_RX_QUEUE_SIZE, 4);
 
 /* Stacks & Threads */
@@ -86,17 +92,26 @@ static void can_tx_thread_func(void *p1, void *p2, void *p3)
     LOG_INF("DEOS CAN-FD TX Thread started");
 
     while (1) {
-        if (k_msgq_get(&can_tx_msgq, &msg, K_FOREVER) == 0) {
-            if (m_can_dev) {
-                struct can_frame frame = {0};
-                if (deos_can_encode_frame(&msg, &frame) == 0) {
-                    int ret = can_send(m_can_dev, &frame, K_MSEC(100), NULL, NULL);
-                    if (ret != 0) {
-                        LOG_ERR("CAN send failed: %d (ID: 0x%08X)", ret, frame.id);
-                        deos_fault_raise(DEOS_FAULT_CAN_TX_SEND_FAILED, DEOS_FAULT_SEVERITY_WARNING);
-                    } else {
-                        LOG_INF("CAN TX Success: ID 0x%08X | Cmd: 0x%02X | Seq: %u", frame.id, msg.command, msg.sequence);
-                    }
+        k_sem_take(&can_tx_sem, K_FOREVER);
+
+        /* Always drain emergency queue before normal FIFO traffic */
+        if (k_msgq_get(&can_tx_emerg_msgq, &msg, K_NO_WAIT) != 0 &&
+            k_msgq_get(&can_tx_msgq, &msg, K_NO_WAIT) != 0) {
+            continue;
+        }
+
+        if (m_can_dev) {
+            struct can_frame frame = {0};
+            if (deos_can_encode_frame(&msg, &frame) == 0) {
+                k_timeout_t tx_timeout = (msg.priority == DEOS_PRIO_EMERGENCY)
+                                             ? K_MSEC(250) : K_MSEC(100);
+                int ret = can_send(m_can_dev, &frame, tx_timeout, NULL, NULL);
+                if (ret != 0) {
+                    LOG_ERR("CAN send failed: %d (ID: 0x%08X, prio=%u)",
+                            ret, frame.id, msg.priority);
+                    deos_fault_raise(DEOS_FAULT_CAN_TX_SEND_FAILED, DEOS_FAULT_SEVERITY_WARNING);
+                } else {
+                    LOG_INF("CAN TX Success: ID 0x%08X | Cmd: 0x%02X | Seq: %u", frame.id, msg.command, msg.sequence);
                 }
             }
         }
@@ -113,12 +128,33 @@ int deos_can_transport_tx(const deos_message_t *msg)
         return -ENODEV;
     }
 
+    if (msg->priority == DEOS_PRIO_EMERGENCY) {
+        if (k_msgq_put(&can_tx_emerg_msgq, msg, K_NO_WAIT) == 0) {
+            k_sem_give(&can_tx_sem);
+            return 0;
+        }
+
+        /* Emergency queue saturated: evict oldest emergency frame so latest SAFE/FAULT wins */
+        deos_message_t evicted;
+        (void)k_msgq_get(&can_tx_emerg_msgq, &evicted, K_NO_WAIT);
+        if (k_msgq_put(&can_tx_emerg_msgq, msg, K_NO_WAIT) == 0) {
+            LOG_WRN("CAN Emergency TX queue saturated; evicted oldest emergency frame");
+            k_sem_give(&can_tx_sem);
+            return 0;
+        }
+
+        LOG_ERR("CAN Emergency TX queue failed to enqueue frame!");
+        deos_fault_raise(DEOS_FAULT_CAN_TX_QUEUE_FULL, DEOS_FAULT_SEVERITY_ERROR);
+        return -ENOSPC;
+    }
+
     if (k_msgq_put(&can_tx_msgq, msg, K_NO_WAIT) != 0) {
         LOG_WRN("CAN TX Queue full, dropping message");
         deos_fault_raise(DEOS_FAULT_CAN_TX_QUEUE_FULL, DEOS_FAULT_SEVERITY_WARNING);
         return -ENOSPC;
     }
 
+    k_sem_give(&can_tx_sem);
     return 0;
 }
 
