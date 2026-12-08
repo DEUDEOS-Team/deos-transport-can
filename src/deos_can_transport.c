@@ -203,21 +203,34 @@ int deos_can_transport_init(const struct device *can_dev)
             return rx_filter_ids[0];
         }
     } else {
-        /* Filter for local node ID */
-        deos_node_id_t local_node = core_cfg ? core_cfg->node_id : DEOS_NODE_INVALID;
+        /* Install unicast RX filters for primary and all registered hosted local nodes */
+        deos_node_id_t local_nodes[DEOS_CAN_MAX_RX_FILTERS];
+        int local_count = deos_get_local_nodes(local_nodes, DEOS_CAN_MAX_RX_FILTERS - 2);
+        if (local_count <= 0 && core_cfg != NULL && core_cfg->node_id != DEOS_NODE_INVALID) {
+            local_nodes[0] = core_cfg->node_id;
+            local_count = 1;
+        }
+
         int filter_idx = 0;
 
-        if (local_node != DEOS_NODE_INVALID) {
+        for (int i = 0; i < local_count; i++) {
+            if (local_nodes[i] == DEOS_NODE_INVALID) {
+                continue;
+            }
             struct can_filter local_filter = {
                 .flags = CAN_FILTER_IDE,
-                .id = ((uint32_t)local_node << DEOS_CAN_DESTINATION_SHIFT),
+                .id = ((uint32_t)local_nodes[i] << DEOS_CAN_DESTINATION_SHIFT),
                 .mask = ((uint32_t)DEOS_CAN_DESTINATION_MASK << DEOS_CAN_DESTINATION_SHIFT)
             };
             rx_filter_ids[filter_idx] = can_add_rx_filter(m_can_dev, can_rx_callback, NULL, &local_filter);
             if (rx_filter_ids[filter_idx] < 0) {
-                LOG_ERR("Failed to add local CAN RX filter: %d", rx_filter_ids[filter_idx]);
+                LOG_ERR("Failed to add local CAN RX filter for node 0x%02X: %d",
+                        local_nodes[i], rx_filter_ids[filter_idx]);
+                deos_fault_raise(DEOS_FAULT_CAN_FILTER_INSTALL_FAILED, DEOS_FAULT_SEVERITY_ERROR);
                 return rx_filter_ids[filter_idx];
             }
+            LOG_DBG("Installed CAN RX filter #%d for local node 0x%02X",
+                    rx_filter_ids[filter_idx], local_nodes[i]);
             filter_idx++;
         }
 
@@ -230,6 +243,7 @@ int deos_can_transport_init(const struct device *can_dev)
         rx_filter_ids[filter_idx] = can_add_rx_filter(m_can_dev, can_rx_callback, NULL, &broadcast_filter);
         if (rx_filter_ids[filter_idx] < 0) {
             LOG_ERR("Failed to add global broadcast CAN RX filter: %d", rx_filter_ids[filter_idx]);
+            deos_fault_raise(DEOS_FAULT_CAN_FILTER_INSTALL_FAILED, DEOS_FAULT_SEVERITY_ERROR);
             return rx_filter_ids[filter_idx];
         }
         filter_idx++;
@@ -243,6 +257,7 @@ int deos_can_transport_init(const struct device *can_dev)
         rx_filter_ids[filter_idx] = can_add_rx_filter(m_can_dev, can_rx_callback, NULL, &can_broadcast_filter);
         if (rx_filter_ids[filter_idx] < 0) {
             LOG_ERR("Failed to add CAN broadcast filter: %d", rx_filter_ids[filter_idx]);
+            deos_fault_raise(DEOS_FAULT_CAN_FILTER_INSTALL_FAILED, DEOS_FAULT_SEVERITY_ERROR);
             return rx_filter_ids[filter_idx];
         }
         filter_idx++;
