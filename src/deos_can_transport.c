@@ -207,9 +207,9 @@ int deos_can_transport_init(const struct device *can_dev)
             return rx_filter_ids[0];
         }
     } else {
-        /* Install unicast RX filters for primary and all registered hosted local nodes */
+        /* Unicast-only: install RX filters exclusively for primary and hosted local nodes */
         deos_node_id_t local_nodes[DEOS_CAN_MAX_RX_FILTERS];
-        int local_count = deos_get_local_nodes(local_nodes, DEOS_CAN_MAX_RX_FILTERS - 2);
+        int local_count = deos_get_local_nodes(local_nodes, DEOS_CAN_MAX_RX_FILTERS);
         if (local_count <= 0 && core_cfg != NULL && core_cfg->node_id != DEOS_NODE_INVALID) {
             local_nodes[0] = core_cfg->node_id;
             local_count = 1;
@@ -237,34 +237,6 @@ int deos_can_transport_init(const struct device *can_dev)
                     rx_filter_ids[filter_idx], local_nodes[i]);
             filter_idx++;
         }
-
-        /* Filter for Global Broadcast */
-        struct can_filter broadcast_filter = {
-            .flags = CAN_FILTER_IDE,
-            .id = ((uint32_t)DEOS_NODE_GLOBAL_BROADCAST << DEOS_CAN_DESTINATION_SHIFT),
-            .mask = ((uint32_t)DEOS_CAN_DESTINATION_MASK << DEOS_CAN_DESTINATION_SHIFT)
-        };
-        rx_filter_ids[filter_idx] = can_add_rx_filter(m_can_dev, can_rx_callback, NULL, &broadcast_filter);
-        if (rx_filter_ids[filter_idx] < 0) {
-            LOG_ERR("Failed to add global broadcast CAN RX filter: %d", rx_filter_ids[filter_idx]);
-            deos_fault_raise(DEOS_FAULT_CAN_FILTER_INSTALL_FAILED, DEOS_FAULT_SEVERITY_ERROR);
-            return rx_filter_ids[filter_idx];
-        }
-        filter_idx++;
-
-        /* Filter for CAN Broadcast */
-        struct can_filter can_broadcast_filter = {
-            .flags = CAN_FILTER_IDE,
-            .id = ((uint32_t)DEOS_NODE_CAN_BROADCAST << DEOS_CAN_DESTINATION_SHIFT),
-            .mask = ((uint32_t)DEOS_CAN_DESTINATION_MASK << DEOS_CAN_DESTINATION_SHIFT)
-        };
-        rx_filter_ids[filter_idx] = can_add_rx_filter(m_can_dev, can_rx_callback, NULL, &can_broadcast_filter);
-        if (rx_filter_ids[filter_idx] < 0) {
-            LOG_ERR("Failed to add CAN broadcast filter: %d", rx_filter_ids[filter_idx]);
-            deos_fault_raise(DEOS_FAULT_CAN_FILTER_INSTALL_FAILED, DEOS_FAULT_SEVERITY_ERROR);
-            return rx_filter_ids[filter_idx];
-        }
-        filter_idx++;
     }
 
     /* Register with DEOS core router */
