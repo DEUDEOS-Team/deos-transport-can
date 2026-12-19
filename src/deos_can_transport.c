@@ -46,6 +46,7 @@ static void can_rx_callback(const struct device *dev, struct can_frame *frame, v
 
     if (k_msgq_put(&can_rx_msgq, frame, K_NO_WAIT) != 0) {
         atomic_set(&rx_overflow_flag, 1);
+        deos_net_stats_record_drop_queue_full(DEOS_TRANSPORT_CAN_FD);
     }
 }
 
@@ -71,6 +72,7 @@ static void can_rx_thread_func(void *p1, void *p2, void *p3)
             int ret = deos_can_decode_frame(&frame, &msg);
             if (ret != 0) {
                 LOG_WRN("Failed to decode CAN frame: %d", ret);
+                deos_net_stats_record_crc_error(DEOS_TRANSPORT_CAN_FD);
                 deos_fault_raise(DEOS_FAULT_CAN_FRAME_DECODE_ERR, DEOS_FAULT_SEVERITY_WARNING);
                 continue;
             }
@@ -137,6 +139,7 @@ int deos_can_transport_tx(const deos_message_t *msg)
         /* Emergency queue saturated: evict oldest emergency frame so latest SAFE/FAULT wins */
         deos_message_t evicted;
         (void)k_msgq_get(&can_tx_emerg_msgq, &evicted, K_NO_WAIT);
+        deos_net_stats_record_drop_queue_full(DEOS_TRANSPORT_CAN_FD);
         deos_fault_raise(DEOS_FAULT_CAN_EMERG_TX_QUEUE_FULL, DEOS_FAULT_SEVERITY_ERROR);
         if (k_msgq_put(&can_tx_emerg_msgq, msg, K_NO_WAIT) == 0) {
             LOG_WRN("CAN Emergency TX queue saturated; evicted oldest emergency frame");
@@ -150,6 +153,7 @@ int deos_can_transport_tx(const deos_message_t *msg)
 
     if (k_msgq_put(&can_tx_msgq, msg, K_NO_WAIT) != 0) {
         LOG_WRN("CAN TX Queue full, dropping message");
+        deos_net_stats_record_drop_queue_full(DEOS_TRANSPORT_CAN_FD);
         deos_fault_raise(DEOS_FAULT_CAN_TX_QUEUE_FULL, DEOS_FAULT_SEVERITY_WARNING);
         return -ENOSPC;
     }
