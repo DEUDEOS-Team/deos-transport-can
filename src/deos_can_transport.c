@@ -1,6 +1,6 @@
 #include <deos/deos_can.h>
 #include <deos/deos.h>
-#include <deos/deos_fault.h>
+#include <deos/deos_dtc.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
@@ -64,7 +64,7 @@ static void can_rx_thread_func(void *p1, void *p2, void *p3)
 
     while (1) {
         if (atomic_cas(&rx_overflow_flag, 1, 0)) {
-            deos_fault_raise(DEOS_FAULT_CAN_RX_QUEUE_FULL, DEOS_FAULT_SEVERITY_ERROR);
+            deos_dtc_raise(DEOS_DTC_CAN_RX_QUEUE_FULL, DEOS_DTC_SEVERITY_ERROR);
         }
 
         if (k_msgq_get(&can_rx_msgq, &frame, K_FOREVER) == 0) {
@@ -73,7 +73,7 @@ static void can_rx_thread_func(void *p1, void *p2, void *p3)
             if (ret != 0) {
                 LOG_WRN("Failed to decode CAN frame: %d", ret);
                 deos_net_stats_record_crc_error(DEOS_TRANSPORT_CAN_FD);
-                deos_fault_raise(DEOS_FAULT_CAN_FRAME_DECODE_ERR, DEOS_FAULT_SEVERITY_WARNING);
+                deos_dtc_raise(DEOS_DTC_CAN_FRAME_DECODE_ERR, DEOS_DTC_SEVERITY_WARNING);
                 continue;
             }
 
@@ -111,7 +111,7 @@ static void can_tx_thread_func(void *p1, void *p2, void *p3)
                 if (ret != 0) {
                     LOG_ERR("CAN send failed: %d (ID: 0x%08X, prio=%u)",
                             ret, frame.id, msg.priority);
-                    deos_fault_raise(DEOS_FAULT_CAN_TX_SEND_FAILED, DEOS_FAULT_SEVERITY_WARNING);
+                    deos_dtc_raise(DEOS_DTC_CAN_TX_SEND_FAILED, DEOS_DTC_SEVERITY_WARNING);
                 } else {
                     LOG_INF("CAN TX Success: ID 0x%08X | Cmd: 0x%02X | Seq: %u", frame.id, msg.command, msg.sequence);
                 }
@@ -140,7 +140,7 @@ int deos_can_transport_tx(const deos_message_t *msg)
         deos_message_t evicted;
         (void)k_msgq_get(&can_tx_emerg_msgq, &evicted, K_NO_WAIT);
         deos_net_stats_record_drop_queue_full(DEOS_TRANSPORT_CAN_FD);
-        deos_fault_raise(DEOS_FAULT_CAN_EMERG_TX_QUEUE_FULL, DEOS_FAULT_SEVERITY_ERROR);
+        deos_dtc_raise(DEOS_DTC_CAN_EMERG_TX_QUEUE_FULL, DEOS_DTC_SEVERITY_ERROR);
         if (k_msgq_put(&can_tx_emerg_msgq, msg, K_NO_WAIT) == 0) {
             LOG_WRN("CAN Emergency TX queue saturated; evicted oldest emergency frame");
             k_sem_give(&can_tx_sem);
@@ -154,7 +154,7 @@ int deos_can_transport_tx(const deos_message_t *msg)
     if (k_msgq_put(&can_tx_msgq, msg, K_NO_WAIT) != 0) {
         LOG_WRN("CAN TX Queue full, dropping message");
         deos_net_stats_record_drop_queue_full(DEOS_TRANSPORT_CAN_FD);
-        deos_fault_raise(DEOS_FAULT_CAN_TX_QUEUE_FULL, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise(DEOS_DTC_CAN_TX_QUEUE_FULL, DEOS_DTC_SEVERITY_WARNING);
         return -ENOSPC;
     }
 
@@ -230,7 +230,7 @@ int deos_can_transport_init(const struct device *can_dev)
             if (rx_filter_ids[filter_idx] < 0) {
                 LOG_ERR("Failed to add local CAN RX filter for node 0x%02X: %d",
                         local_nodes[i], rx_filter_ids[filter_idx]);
-                deos_fault_raise(DEOS_FAULT_CAN_FILTER_INSTALL_FAILED, DEOS_FAULT_SEVERITY_ERROR);
+                deos_dtc_raise(DEOS_DTC_CAN_FILTER_INSTALL_FAILED, DEOS_DTC_SEVERITY_ERROR);
                 return rx_filter_ids[filter_idx];
             }
             LOG_DBG("Installed CAN RX filter #%d for local node 0x%02X",
@@ -247,7 +247,7 @@ int deos_can_transport_init(const struct device *can_dev)
         rx_filter_ids[filter_idx] = can_add_rx_filter(m_can_dev, can_rx_callback, NULL, &broadcast_filter);
         if (rx_filter_ids[filter_idx] < 0) {
             LOG_ERR("Failed to add global broadcast CAN RX filter: %d", rx_filter_ids[filter_idx]);
-            deos_fault_raise(DEOS_FAULT_CAN_FILTER_INSTALL_FAILED, DEOS_FAULT_SEVERITY_ERROR);
+            deos_dtc_raise(DEOS_DTC_CAN_FILTER_INSTALL_FAILED, DEOS_DTC_SEVERITY_ERROR);
             return rx_filter_ids[filter_idx];
         }
         filter_idx++;
@@ -261,7 +261,7 @@ int deos_can_transport_init(const struct device *can_dev)
         rx_filter_ids[filter_idx] = can_add_rx_filter(m_can_dev, can_rx_callback, NULL, &can_broadcast_filter);
         if (rx_filter_ids[filter_idx] < 0) {
             LOG_ERR("Failed to add CAN broadcast filter: %d", rx_filter_ids[filter_idx]);
-            deos_fault_raise(DEOS_FAULT_CAN_FILTER_INSTALL_FAILED, DEOS_FAULT_SEVERITY_ERROR);
+            deos_dtc_raise(DEOS_DTC_CAN_FILTER_INSTALL_FAILED, DEOS_DTC_SEVERITY_ERROR);
             return rx_filter_ids[filter_idx];
         }
         filter_idx++;
